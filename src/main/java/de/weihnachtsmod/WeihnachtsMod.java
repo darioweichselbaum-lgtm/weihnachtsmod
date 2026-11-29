@@ -107,12 +107,15 @@ public class WeihnachtsMod implements ModInitializer {
         double lx, ly, lz;
         boolean hasLast = false;
         double tilt = 0.0;
+        double px, pz, vx, vz;      // Position und Geschwindigkeit pro Tick (geglaettet) fuer den Vorhalt
+        boolean hasPrev = false;
     }
     private static final Map<UUID, HatState> hatStates = new HashMap<>();
     private static final double HAT_SCALE = 0.75;          // Groesse der Muetze (1.0 = Modell ist einen Block breit)
     private static final double HAT_BRIM_Y = -0.12;        // Hoehe des Fellrands unter dem Kopfende (in Bloecken, negativ = tiefer)
     private static final double HAT_MAX_TILT_DEG = 45.0;   // groesster Ausschlag der Spitze beim Rennen
     private static final double HAT_SWING_SIGN = 1.0;      // 1.0 oder -1.0: Richtung des Schwungs, falls sie falsch herum schwingt
+    private static final double HAT_LEAD_TICKS = 3.0;      // Vorhalt: Die Muetze wird so viele Ticks im Voraus gesetzt, damit sie beim Rennen nicht hinterherhinkt (0 = aus)
     private static final Set<Long> snowConverted = new HashSet<>();                 // Erdbloecke unter dem Schnee, die zu Gras wurden
     private static final java.util.ArrayDeque<Long> snowRevert = new java.util.ArrayDeque<>();      // Erdbloecke, die wieder zu Erde werden
     private static final Set<Long> snowConvKept = new HashSet<>();                  // beim Zurueckwandeln nicht geladen
@@ -726,17 +729,11 @@ public class WeihnachtsMod implements ModInitializer {
                     .then(Commands.literal("item").executes(ctx -> giveInvisibleFrame(ctx.getSource(), false)))
                     .then(Commands.literal("leuchtend").executes(ctx -> giveInvisibleFrame(ctx.getSource(), true))));
 
-            // /zipfelmuetze [alle] -> Zipfelmütze für dich oder für alle Spieler, die online sind
-            dispatcher.register(Commands.literal("zipfelmuetze")
-                    .executes(ctx -> giveHat(ctx.getSource(), false))
-                    .then(Commands.literal("alle").executes(ctx -> giveHat(ctx.getSource(), true))));
-
-            // /zipfelmuetze extra [alle|aus] -> Mütze als Extra-Objekt, sitzt auch über Helmen
-            dispatcher.register(Commands.literal("zipfelmuetze")
-                    .then(Commands.literal("extra")
-                            .executes(ctx -> toggleHat(ctx.getSource()))
-                            .then(Commands.literal("alle").executes(ctx -> hatForAll(ctx.getSource())))
-                            .then(Commands.literal("aus").executes(ctx -> hatOff(ctx.getSource())))));
+            // /zipfelmütze [alle|aus] -> Mütze an/aus (sitzt auch über Helmen)
+            dispatcher.register(Commands.literal("zipfelmütze")
+                    .executes(ctx -> toggleHat(ctx.getSource()))
+                    .then(Commands.literal("alle").executes(ctx -> hatForAll(ctx.getSource())))
+                    .then(Commands.literal("aus").executes(ctx -> hatOff(ctx.getSource()))));
 
             // /weihnachtshilfe -> zeigt alle Befehle der Mod im Chat
             dispatcher.register(Commands.literal("weihnachtshilfe")
@@ -1083,32 +1080,6 @@ public class WeihnachtsMod implements ModInitializer {
         return 1;
     }
 
-    /** Setzt eine Zipfelmütze auf den Kopf (nur wenn dort noch nichts getragen wird). Sie ist ein Papier mit eigenem Modell im Resource Pack. */
-    private static int giveHat(CommandSourceStack source, boolean all) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        ServerPlayer self = source.getPlayerOrException();
-        if (!(self.level() instanceof ServerLevel level)) return 0;
-        MinecraftServer server = level.getServer();
-        List<ServerPlayer> targets = all ? new ArrayList<>(server.getPlayerList().getPlayers()) : List.of(self);
-        int given = 0;
-        int skipped = 0;
-        for (ServerPlayer target : targets) {
-            if (!target.getItemBySlot(EquipmentSlot.HEAD).isEmpty()) {
-                skipped++;
-                continue;
-            }
-            CommandSourceStack stack = server.createCommandSourceStack().withEntity(target).withSuppressedOutput();
-            server.getCommands().performPrefixedCommand(stack,
-                    "item replace entity @s armor.head with minecraft:paper[item_model=\"weihnachtsmod:zipfelmuetze\",equippable={slot:\"head\"}]");
-            given++;
-        }
-        final int g = given;
-        final int sk = skipped;
-        source.sendSuccess(() -> Component.literal("🎅 " + g + " Zipfelmütze(n) verteilt"
-                + (sk > 0 ? ", " + sk + " Spieler tragen schon etwas auf dem Kopf." : "."))
-                .withStyle(ChatFormatting.RED), true);
-        return given;
-    }
-
     // ---------- Zipfelmütze als Extra-Objekt: Hilfsmethoden ----------
 
     private static String fl(double v) {
@@ -1173,9 +1144,10 @@ public class WeihnachtsMod implements ModInitializer {
         CommandSourceStack stack = server.createCommandSourceStack().withLevel(level).withSuppressedOutput();
         server.getCommands().performPrefixedCommand(stack, "summon item_display " + pos
                 + " {UUID:" + uuidNbt + ",Tags:[\"zmhat\"],item:{id:\"minecraft:paper\",count:1,components:"
-                + "{\"minecraft:item_model\":\"weihnachtsmod:zipfelmuetze\"}},item_display:\"none\",teleport_duration:2,"
+                + "{\"minecraft:item_model\":\"weihnachtsmod:zipfelmuetze\"}},item_display:\"none\",teleport_duration:1,"
                 + hatTransform(0) + "}");
         st.hasLast = false;
+        st.hasPrev = false;
         st.tilt = 0;
     }
 
@@ -1186,8 +1158,30 @@ public class WeihnachtsMod implements ModInitializer {
             if (tick % 10 == 0) spawnHat(server, player, st);
             return;
         }
-        // jeden Tick: an den Kopf setzen und mit dem Kopf drehen
-        display.setPos(player.getX(), player.getY() + player.getBbHeight(), player.getZ());
+        double x = player.getX();
+        double z = player.getZ();
+        if (st.hasPrev) {
+            double ivx = x - st.px;
+            double ivz = z - st.pz;
+            if (Math.abs(ivx) > 1.5 || Math.abs(ivz) > 1.5) {   // Teleport: kein Vorhalt
+                st.vx = 0;
+                st.vz = 0;
+            } else {
+                st.vx += (ivx - st.vx) * 0.5;
+                st.vz += (ivz - st.vz) * 0.5;
+            }
+        }
+        st.px = x;
+        st.pz = z;
+        st.hasPrev = true;
+        // Die Muetze wird dem Spieler als "Mitfahrer" auf den Kopf gesetzt. Dann berechnet der Rechner des Spielers
+        // ihre Position selbst und sie klebt ohne Verzoegerung am Kopf. Klappt das nicht, folgt sie wie bisher mit Vorhalt.
+        if (display.getVehicle() != player) {
+            if (tick % 5 == 0) display.startRiding(player, true);
+            if (display.getVehicle() != player) {
+                display.setPos(x + st.vx * HAT_LEAD_TICKS, player.getY() + player.getBbHeight(), z + st.vz * HAT_LEAD_TICKS);
+            }
+        }
         display.setYRot(player.getYHeadRot());
         display.setXRot(0.0F);
         // alle 2 Ticks: Schwung je nach Geschwindigkeit
@@ -1225,11 +1219,11 @@ public class WeihnachtsMod implements ModInitializer {
         HatState old = hatStates.remove(player.getUUID());
         if (old != null) {
             killHat(server, old);
-            source.sendSuccess(() -> Component.literal("Die Extra-Mütze ist aus.").withStyle(ChatFormatting.RED), false);
+            source.sendSuccess(() -> Component.literal("Die Mütze ist aus.").withStyle(ChatFormatting.RED), false);
             return 1;
         }
         enableHat(server, player);
-        source.sendSuccess(() -> Component.literal("🎅 Extra-Mütze an. Sie sitzt über deinem Helm. Mit /zipfelmuetze extra schaltest du sie wieder aus.")
+        source.sendSuccess(() -> Component.literal("🎅 Mütze an. Mit /zipfelmütze schaltest du sie wieder aus.")
                 .withStyle(ChatFormatting.RED), false);
         return 1;
     }
@@ -1246,7 +1240,7 @@ public class WeihnachtsMod implements ModInitializer {
             }
         }
         final int count = n;
-        source.sendSuccess(() -> Component.literal("🎅 " + count + " Spieler tragen jetzt die Extra-Mütze. /zipfelmuetze extra aus schaltet alle aus.")
+        source.sendSuccess(() -> Component.literal("🎅 " + count + " Spieler tragen jetzt die Mütze. /zipfelmütze aus nimmt allen die Mütze ab.")
                 .withStyle(ChatFormatting.RED), true);
         return n;
     }
@@ -1258,7 +1252,7 @@ public class WeihnachtsMod implements ModInitializer {
         for (HatState st : hatStates.values()) killHat(server, st);
         hatStates.clear();
         runCommand(server, "kill @e[tag=zmhat]");
-        source.sendSuccess(() -> Component.literal("Alle Extra-Mützen sind weg.").withStyle(ChatFormatting.RED), true);
+        source.sendSuccess(() -> Component.literal("Alle Mützen sind weg.").withStyle(ChatFormatting.RED), true);
         return 1;
     }
 
@@ -1290,9 +1284,9 @@ public class WeihnachtsMod implements ModInitializer {
         helpLine(source, "/teller", "Stellt Rahmen mit Teller an deine Position");
         helpLine(source, "/teller weg", "Entfernt den nächsten Teller");
         helpTitle(source, "Zipfelmütze");
-        helpLine(source, "/zipfelmuetze", "Setzt dir eine Zipfelmütze auf");
-        helpLine(source, "/zipfelmuetze alle", "Setzt allen Spielern, die online sind, eine Zipfelmütze auf");
-        helpLine(source, "/zipfelmuetze extra [alle|aus]", "Mütze als Extra-Objekt über dem Helm, schwingt beim Laufen (Test)");
+        helpLine(source, "/zipfelmütze", "Mütze an oder aus, sitzt auch über einem Helm");
+        helpLine(source, "/zipfelmütze alle", "Mütze für alle Spieler, die online sind");
+        helpLine(source, "/zipfelmütze aus", "Nimmt allen die Mütze ab");
         helpTitle(source, "Weihnachtslieder");
         helpLine(source, "/weihnachtslied", "Zufälliges Lied");
         helpLine(source, "/weihnachtslied <lied> [spieler]", "Bestimmtes Lied, optional für einen Spieler");
