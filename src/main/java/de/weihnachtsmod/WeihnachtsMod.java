@@ -1177,7 +1177,7 @@ public class WeihnachtsMod implements ModInitializer {
         // Die Muetze wird dem Spieler als "Mitfahrer" auf den Kopf gesetzt. Dann berechnet der Rechner des Spielers
         // ihre Position selbst und sie klebt ohne Verzoegerung am Kopf. Klappt das nicht, folgt sie wie bisher mit Vorhalt.
         if (display.getVehicle() != player) {
-            if (tick % 5 == 0) display.startRiding(player, true);
+            if (tick % 5 == 0) display.startRiding(player, true, false);
             if (display.getVehicle() != player) {
                 display.setPos(x + st.vx * HAT_LEAD_TICKS, player.getY() + player.getBbHeight(), z + st.vz * HAT_LEAD_TICKS);
             }
