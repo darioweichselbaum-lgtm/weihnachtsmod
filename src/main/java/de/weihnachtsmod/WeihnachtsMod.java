@@ -20,6 +20,7 @@ import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
@@ -1212,18 +1213,63 @@ public class WeihnachtsMod implements ModInitializer {
         spawnHat(server, player, st);
     }
 
+    // ---------- Zipfelmütze im Kopf-Platz: sie übernimmt Schutz und Verzauberungen deines Helms ----------
+
+    private static Identifier hatModelId() {
+        return Identifier.fromNamespaceAndPath(MOD_ID, "zipfelmuetze");
+    }
+
+    private static boolean wearsHat(ServerPlayer player) {
+        return hatModelId().equals(player.getItemBySlot(EquipmentSlot.HEAD).get(DataComponents.ITEM_MODEL));
+    }
+
+    /** Setzt eine Komponente zurück auf den Standardwert des Gegenstands. */
+    private static <T> void restoreDefault(ItemStack stack, DataComponentType<T> type) {
+        stack.set(type, stack.getItem().components().get(type));
+    }
+
+    /**
+     * Die Mütze ersetzt nichts: Der getragene Helm bleibt derselbe Gegenstand (Schutz, Verzauberungen, Haltbarkeit),
+     * sieht aber aus wie die Mütze. Trägt der Spieler keinen Helm, bekommt er eine Mütze ohne Schutz.
+     */
+    private static boolean putOnHat(MinecraftServer server, ServerPlayer player) {
+        if (wearsHat(player)) return false;
+        CommandSourceStack stack = server.createCommandSourceStack().withEntity(player).withSuppressedOutput();
+        if (player.getItemBySlot(EquipmentSlot.HEAD).isEmpty()) {
+            server.getCommands().performPrefixedCommand(stack,
+                    "item replace entity @s armor.head with minecraft:paper[item_model=\"weihnachtsmod:zipfelmuetze\",equippable={slot:\"head\"}]");
+        } else {
+            server.getCommands().performPrefixedCommand(stack, "item modify entity @s armor.head " + MOD_ID + ":hut_an");
+        }
+        return true;
+    }
+
+    private static boolean takeOffHat(ServerPlayer player) {
+        if (!wearsHat(player)) return false;
+        ItemStack head = player.getItemBySlot(EquipmentSlot.HEAD);
+        if (head.is(Items.PAPER)) {
+            player.setItemSlot(EquipmentSlot.HEAD, ItemStack.EMPTY);
+        } else {
+            ItemStack back = head.copy();
+            restoreDefault(back, DataComponents.ITEM_MODEL);
+            restoreDefault(back, DataComponents.EQUIPPABLE);
+            player.setItemSlot(EquipmentSlot.HEAD, back);
+        }
+        return true;
+    }
+
     private static int toggleHat(CommandSourceStack source) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
         ServerPlayer player = source.getPlayerOrException();
         if (!(player.level() instanceof ServerLevel level)) return 0;
         MinecraftServer server = level.getServer();
-        HatState old = hatStates.remove(player.getUUID());
-        if (old != null) {
-            killHat(server, old);
-            source.sendSuccess(() -> Component.literal("Die Mütze ist aus.").withStyle(ChatFormatting.RED), false);
+        if (wearsHat(player)) {
+            takeOffHat(player);
+            source.sendSuccess(() -> Component.literal("Die Mütze ist ab. Dein Helm sieht wieder normal aus.")
+                    .withStyle(ChatFormatting.RED), false);
             return 1;
         }
-        enableHat(server, player);
-        source.sendSuccess(() -> Component.literal("🎅 Mütze an. Mit /zipfelmütze schaltest du sie wieder aus.")
+        putOnHat(server, player);
+        source.sendSuccess(() -> Component.literal("🎅 Mütze auf! Sie hat die Werte deines Helms (Schutz und Verzauberungen). Mit /zipfelmütze nimmst du sie wieder ab.")
                 .withStyle(ChatFormatting.RED), false);
         return 1;
     }
@@ -1234,13 +1280,10 @@ public class WeihnachtsMod implements ModInitializer {
         MinecraftServer server = level.getServer();
         int n = 0;
         for (ServerPlayer p : new ArrayList<>(server.getPlayerList().getPlayers())) {
-            if (!hatStates.containsKey(p.getUUID())) {
-                enableHat(server, p);
-                n++;
-            }
+            if (putOnHat(server, p)) n++;
         }
         final int count = n;
-        source.sendSuccess(() -> Component.literal("🎅 " + count + " Spieler tragen jetzt die Mütze. /zipfelmütze aus nimmt allen die Mütze ab.")
+        source.sendSuccess(() -> Component.literal("🎅 " + count + " Spieler tragen jetzt die Mütze. /zipfelmütze aus nimmt sie allen ab.")
                 .withStyle(ChatFormatting.RED), true);
         return n;
     }
@@ -1249,11 +1292,18 @@ public class WeihnachtsMod implements ModInitializer {
         ServerPlayer self = source.getPlayerOrException();
         if (!(self.level() instanceof ServerLevel level)) return 0;
         MinecraftServer server = level.getServer();
+        int n = 0;
+        for (ServerPlayer p : new ArrayList<>(server.getPlayerList().getPlayers())) {
+            if (takeOffHat(p)) n++;
+        }
+        // alte schwebende Mützen aus früheren Versionen wegräumen
         for (HatState st : hatStates.values()) killHat(server, st);
         hatStates.clear();
         runCommand(server, "kill @e[tag=zmhat]");
-        source.sendSuccess(() -> Component.literal("Alle Mützen sind weg.").withStyle(ChatFormatting.RED), true);
-        return 1;
+        final int count = n;
+        source.sendSuccess(() -> Component.literal("Die Mütze ist bei " + count + " Spieler(n) ab. Die Helme sind wieder normal.")
+                .withStyle(ChatFormatting.RED), true);
+        return n;
     }
 
     private static void helpLine(CommandSourceStack source, String command, String text) {
@@ -1284,7 +1334,7 @@ public class WeihnachtsMod implements ModInitializer {
         helpLine(source, "/teller", "Stellt Rahmen mit Teller an deine Position");
         helpLine(source, "/teller weg", "Entfernt den nächsten Teller");
         helpTitle(source, "Zipfelmütze");
-        helpLine(source, "/zipfelmütze", "Mütze an oder aus, sitzt auch über einem Helm");
+        helpLine(source, "/zipfelmütze", "Mütze auf oder ab, mit Schutz und Verzauberungen deines Helms");
         helpLine(source, "/zipfelmütze alle", "Mütze für alle Spieler, die online sind");
         helpLine(source, "/zipfelmütze aus", "Nimmt allen die Mütze ab");
         helpTitle(source, "Weihnachtslieder");
