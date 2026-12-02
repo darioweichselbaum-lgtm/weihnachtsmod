@@ -38,6 +38,7 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
@@ -1228,19 +1229,23 @@ public class WeihnachtsMod implements ModInitializer {
         stack.set(type, stack.getItem().components().get(type));
     }
 
+    /** Kopiert eine Komponente vom Standardwert eines anderen Gegenstands. */
+    private static <T> void copyDefault(ItemStack target, DataComponentType<T> type, Item source) {
+        target.set(type, source.components().get(type));
+    }
+
     /**
      * Die Mütze ersetzt nichts: Der getragene Helm bleibt derselbe Gegenstand (Schutz, Verzauberungen, Haltbarkeit),
      * sieht aber aus wie die Mütze. Trägt der Spieler keinen Helm, bekommt er eine Mütze ohne Schutz.
      */
     private static boolean putOnHat(MinecraftServer server, ServerPlayer player) {
         if (wearsHat(player)) return false;
-        CommandSourceStack stack = server.createCommandSourceStack().withEntity(player).withSuppressedOutput();
-        if (player.getItemBySlot(EquipmentSlot.HEAD).isEmpty()) {
-            server.getCommands().performPrefixedCommand(stack,
-                    "item replace entity @s armor.head with minecraft:paper[item_model=\"weihnachtsmod:zipfelmuetze\",equippable={slot:\"head\"}]");
-        } else {
-            server.getCommands().performPrefixedCommand(stack, "item modify entity @s armor.head " + MOD_ID + ":hut_an");
-        }
+        ItemStack head = player.getItemBySlot(EquipmentSlot.HEAD);
+        ItemStack hat = head.isEmpty() ? new ItemStack(Items.PAPER) : head.copy();
+        hat.set(DataComponents.ITEM_MODEL, hatModelId());
+        // "Kopf tragbar, ohne eigenes Rüstungsbild": wie bei einem Kopf (Zombiekopf), dann zeichnet Minecraft das Modell
+        copyDefault(hat, DataComponents.EQUIPPABLE, Items.ZOMBIE_HEAD);
+        player.setItemSlot(EquipmentSlot.HEAD, hat);
         return true;
     }
 
